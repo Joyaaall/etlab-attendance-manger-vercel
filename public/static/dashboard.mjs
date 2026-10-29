@@ -418,7 +418,9 @@ function selectedSlots(excludeDate = null) {
     if (date === excludeDate) continue;
     const day = buildDates(date, 1)[0]?.day;
     const daySlots = state.saved.week[day] || [];
-    slots.push(...(mode === 'afternoon' ? daySlots.slice(state.saved.lunch) : daySlots));
+    if (mode === 'morning') slots.push(...daySlots.slice(0, state.saved.lunch));
+    else if (mode === 'afternoon') slots.push(...daySlots.slice(state.saved.lunch));
+    else slots.push(...daySlots);
   }
   return slots;
 }
@@ -446,7 +448,8 @@ function renderPlanSummary() {
   for (const [date, mode] of [...state.selections].sort(([a], [b]) => a.localeCompare(b))) {
     const item = node('li');
     const label = node('span', '', new Date(`${date}T12:00:00`).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }));
-    label.append(node('small', '', mode === 'full' ? 'Full day' : `After period ${state.saved?.lunch || state.lunch}`));
+    const modeLabel = mode === 'full' ? 'Full day' : mode === 'morning' ? `Skip periods 1–${state.saved?.lunch || state.lunch}` : `Skip after period ${state.saved?.lunch || state.lunch}`;
+    label.append(node('small', '', modeLabel));
     const remove = node('button', '', 'Remove');
     remove.type = 'button';
     remove.dataset.removeDate = date;
@@ -503,22 +506,23 @@ function renderPlanner() {
     const otherPlan = evaluateLeave(state.subjects, otherSlots, state.target);
     const cumulative = missedCounts(otherSlots);
     const full = evaluateLeave(state.subjects, daySlots, state.target, cumulative);
+    const morning = evaluateLeave(state.subjects, daySlots.slice(0, state.saved.lunch), state.target, cumulative);
     const afternoon = evaluateLeave(state.subjects, daySlots.slice(state.saved.lunch), state.target, cumulative);
     const otherBlocked = otherSlots.length > 0 && !otherPlan.safe;
     const options = node('div', 'day-options');
-    for (const [mode, text, result] of [['full', 'Full day', full], ['afternoon', 'Afternoon', afternoon]]) {
+    for (const [mode, text, result] of [['full', 'Full day', full], ['morning', 'Skip morning', morning], ['afternoon', 'Skip afternoon', afternoon]]) {
       const selected = state.selections.get(date) === mode;
       const button = node('button', 'leave-option', selected ? `${text} selected` : text);
       button.type = 'button';
       button.dataset.date = date;
       button.dataset.leave = mode;
       button.setAttribute('aria-pressed', String(selected));
-      button.setAttribute('aria-label', `${text} leave on ${date}`);
+      button.setAttribute('aria-label', `${text} on ${date}`);
       button.disabled = !selected && (!result.safe || otherBlocked);
       button.title = selected ? 'Click again to remove this date' : otherBlocked ? 'Another selected date already puts you below target. Remove it first.' : result.safe ? `${text} keeps every subject at or above your target${state.selections.size ? ' when combined with the other dates' : ''}.` : blockerText(result);
       options.append(button);
     }
-    let message = !hasAnyClass ? 'There are no classes to miss on this day.' : full.safe && !otherBlocked ? 'You can miss the full day and stay at or above target.' : afternoon.safe && !otherBlocked ? `The afternoon is okay. A full day is not: ${blockerText(full)}` : blockerText(full);
+    let message = !hasAnyClass ? 'There are no classes to miss on this day.' : full.safe && !otherBlocked ? 'You can miss the full day and stay at or above target.' : morning.safe && !otherBlocked ? `Skipping the morning is okay. ${!afternoon.safe ? `A full day is not: ${blockerText(full)}` : 'Skipping the afternoon is also okay.'}` : afternoon.safe && !otherBlocked ? `The afternoon is okay. A full day is not: ${blockerText(full)}` : blockerText(full);
     if (otherBlocked) message = 'One selected date already puts you below target. Remove it before adding another.';
     classes.append(node('p', `day-note${!full.safe && !afternoon.safe && hasAnyClass ? ' blocked' : ''}`, message));
     row.append(dateLabel, classes, options);

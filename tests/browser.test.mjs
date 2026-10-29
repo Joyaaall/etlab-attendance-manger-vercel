@@ -207,7 +207,7 @@ test('saving a custom timetable computes cumulative full-day and afternoon leave
     assert.match(await page.locator('#timetable-save-status').innerText(), /Saved/);
     await page.locator('.app-nav [data-view="planner"]').click();
     assert.equal(await page.locator('#plan-start').inputValue(), '2026-10-04');
-    assert.equal(await page.locator('[data-date="2026-10-04"]').count(), 2);
+    assert.equal(await page.locator('[data-date="2026-10-04"]').count(), 3);
     await page.locator('#plan-start').fill('2026-11-02');
     await page.locator('#plan-start').dispatchEvent('change');
     const mondayFull = page.locator('[data-date="2026-11-02"][data-leave="full"]');
@@ -224,6 +224,13 @@ test('saving a custom timetable computes cumulative full-day and afternoon leave
     assert.match(await page.locator('#plan-impact').innerText(), /75/);
     assert.match(await page.locator('#plan-heading').innerText(), /at or above target/i);
     assert.equal(await page.locator('#selected-plan li').count(), 2);
+    // Partial-day coverage: skip morning still works and is allowed independently.
+    await page.locator('#clear-plan').click();
+    const mondayMorning = page.locator('[data-date="2026-11-02"][data-leave="morning"]');
+    assert.equal(await mondayMorning.isEnabled(), true);
+    await mondayMorning.click();
+    assert.equal(await page.locator('#selected-plan li').count(), 1);
+    assert.match(await page.locator('#selected-plan').innerText(), /Skip periods/);
     await page.evaluate(() => scrollTo(0, 0));
     await capture(page, 'desktop-planner-synthetic', { fullPage: false });
     await page.locator('#target').fill('90');
