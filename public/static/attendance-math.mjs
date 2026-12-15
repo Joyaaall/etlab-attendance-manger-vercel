@@ -68,6 +68,22 @@ export function evaluateLeave(subjects, slots, target = 75, alreadyMissed = {}) 
   return {safe: hasClasses && blockers.length === 0, hasClasses, missed, blockers, projections};
 }
 
+// Standalone what-if: never changes the recorded subject or dated leave inputs.
+export function projectAttendance(subject, future, attend, target = 75) {
+  if (![future, attend].every(value => Number.isSafeInteger(value) && value >= 0) || attend > future) {
+    return { ...calculateAttendance(NaN, NaN, target), reason: 'Enter whole, nonnegative hours; will attend cannot exceed future hours.' };
+  }
+  if (!calculateAttendance(subject?.present, subject?.total, target).valid) {
+    return { ...calculateAttendance(NaN, NaN, target), reason: 'Recorded attendance is unavailable. A projection cannot replace it.' };
+  }
+  const present = subject.present + attend;
+  const total = subject.total + future;
+  if (!Number.isSafeInteger(present) || !Number.isSafeInteger(total)) {
+    return { ...calculateAttendance(NaN, NaN, target), reason: 'Projected counts exceed the safe integer range. Enter fewer future hours.' };
+  }
+  return { ...calculateAttendance(present, total, target), present, total };
+}
+
 export function calculateAttendance(present, total, target = 75, missed = 0) {
   const counts = [present, total, missed];
   const validCounts = counts.every(n => Number.isSafeInteger(n) && n >= 0);

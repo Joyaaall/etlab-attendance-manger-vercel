@@ -32,8 +32,10 @@ async function openFixture({ viewport = { width: 1440, height: 950 }, failLogin 
   const page = await context.newPage();
   await page.clock.setFixedTime(new Date('2026-10-04T06:00:00Z'));
   const errors = [];
+  const consoleErrors = [];
   const requests = [];
   page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
   await page.route('**/api/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -57,11 +59,13 @@ async function openFixture({ viewport = { width: 1440, height: 950 }, failLogin 
     else { status = 404; body = { message: 'Unexpected test request' }; }
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   });
+  // Vercel injects this asset in production; local Flask does not serve it.
+  await page.route('**/_vercel/insights/script.js', route => route.fulfill({ contentType: 'application/javascript', body: '' }));
   await page.goto(baseURL);
   if (!keepOnboarding && await page.locator('#onboarding-dialog').isVisible()) {
     await page.locator('#onboarding-skip').click();
   }
-  return { context, page, errors, requests };
+  return { context, page, errors, consoleErrors, requests };
 }
 
 async function signIn(page) {
@@ -240,6 +244,155 @@ test('saving a custom timetable computes cumulative full-day and afternoon leave
   } finally { await context.close(); }
 });
 
+test('project classes updates a standalone forecast, validates hours, and resets', async () => {
+  const { context, page, errors } = await openFixture();
+  try {
+    await signIn(page);
+    const details = page.locator('#project-classes');
+    assert.equal(await details.count(), 1, 'Attendance has the expandable project classes section');
+    assert.equal(await details.getAttribute('open'), null);
+    await details.locator('summary').click();
+    const row = page.locator('[data-projection="CST501"]');
+    const future = row.locator('[data-field="future"]');
+    const attend = row.locator('[data-field="attend"]');
+    assert.equal(await future.inputValue(), '0');
+    await future.fill('8');
+    await attend.fill('8');
+    assert.match(await row.locator('.projection-result').innerText(), /38 \/ 44 hours/);
+    assert.match(await row.locator('.projection-result').innerText(), /6 more hours you could miss/);
+    assert.match(await page.locator('[data-subject="CST501"]').innerText(), /30 \/ 36/);
+    for (const value of ['', '-1', '1.5', '9007199254740992']) {
+      await future.fill(value);
+      assert.equal(await future.getAttribute('aria-invalid'), 'true', value);
+      assert.doesNotMatch(await row.locator('.projection-result').innerText(), /38 \/ 44/);
+    }
+    await future.fill('2');
+    assert.equal(await attend.getAttribute('aria-invalid'), 'true');
+    assert.ok(await attend.getAttribute('aria-describedby'));
+    await attend.fill('0');
+    assert.equal(await attend.getAttribute('aria-invalid'), 'false');
+    await page.locator('#target').fill('100');
+    await page.locator('#target').dispatchEvent('change');
+    assert.match(await row.locator('.projection-result').innerText(), /Cannot reach 100%/);
+    await page.locator('#reset-projections').click();
+    assert.equal(await future.inputValue(), '0');
+    assert.equal(await attend.inputValue(), '0');
+    assert.match(await page.locator('[data-projection="EMPTY"] .projection-result').innerText(), /unavailable/i);
+    const storage = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }));
+    assert.doesNotMatch(storage, /projection|future|willAttend/);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('projection drafts survive label enrichment and stay isolated from dated leave', async () => {
+  const { context, page, errors } = await openFixture();
+  let releaseNames;
+  const gate = new Promise(resolve => { releaseNames = resolve; });
+  try {
+    await page.route('**/api/subject-names?semester=5', async route => {
+      await gate;
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ subject_names: { CST501: 'ENRICHED SUBJECT' } }) });
+    });
+    await signIn(page);
+    await page.locator('#project-classes summary').click();
+    const future = page.locator('[data-projection="CST501"] [data-field="future"]');
+    await future.fill('8');
+    await future.focus();
+    await future.evaluate(input => { window.fixtureInput = input; });
+    releaseNames();
+    await page.locator('[data-projection="CST501"] .subject-name').filter({ hasText: 'ENRICHED SUBJECT' }).waitFor();
+    assert.equal(await future.inputValue(), '8');
+    assert.equal(await future.evaluate(input => input === window.fixtureInput && document.activeElement === input), true);
+    await page.locator('.app-nav [data-view="timetable"]').click();
+    for (const day of ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']) await page.locator(`[data-clear-day="${day}"]`).click();
+    await page.locator('select[data-day="monday"][data-period="0"]').selectOption('CST502');
+    await page.locator('#save-timetable').click();
+    await page.locator('.app-nav [data-view="planner"]').click();
+    const plannerBefore = await page.locator('#planner-days').innerText();
+    assert.equal(await page.locator('[data-date="2026-10-05"][data-leave="full"]').isEnabled(), false);
+    await page.locator('.app-nav [data-view="attendance"]').click();
+    await page.locator('[data-projection="CST502"] [data-field="future"]').fill('100');
+    await page.locator('[data-projection="CST502"] [data-field="attend"]').fill('100');
+    await page.locator('.app-nav [data-view="planner"]').click();
+    assert.equal(await page.locator('#planner-days').innerText(), plannerBefore);
+    assert.equal(await page.locator('[data-date="2026-10-05"][data-leave="full"]').isEnabled(), false);
+    assert.deepEqual(errors, []);
+  } finally { releaseNames(); await context.close(); }
+});
+
+test('projection drafts clear on attendance refresh, failed loads, semester changes, account changes and reload', async () => {
+  const { context, page, errors } = await openFixture();
+  try {
+    await signIn(page);
+    await page.locator('#project-classes summary').click();
+    const future = page.locator('[data-projection="CST501"] [data-field="future"]');
+    await future.fill('123');
+    await page.locator('#refresh-button').click();
+    await page.locator('#refresh-button:not([disabled])').waitFor();
+    assert.equal(await future.inputValue(), '0');
+    await future.fill('123');
+    await page.locator('#semester').selectOption('4');
+    await page.locator('#refresh-button:not([disabled])').waitFor();
+    assert.equal(await future.inputValue(), '0');
+    await future.fill('123');
+    await page.route('**/api/attendance?semester=5', route => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ message: 'Fixture unavailable' }) }));
+    await page.locator('#semester').selectOption('5');
+    await page.locator('#workspace-error').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#projection-rows input').count(), 0);
+    await page.unroute('**/api/attendance?semester=5');
+    await page.locator('#refresh-button').click();
+    await page.locator('#refresh-button:not([disabled])').waitFor();
+    assert.equal(await future.inputValue(), '0');
+    await future.fill('123');
+    await page.route('**/api/attendance?semester=5', route => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ message: 'Fixture refresh unavailable' }) }));
+    await page.locator('#refresh-button').click();
+    await page.locator('#refresh-button:not([disabled])').waitFor();
+    assert.equal(await page.locator('#projection-rows input').count(), 0);
+    await page.unroute('**/api/attendance?semester=5');
+    await page.locator('#refresh-button').click();
+    await page.locator('#refresh-button:not([disabled])').waitFor();
+    await future.fill('123');
+    await page.locator('#logout-button').click();
+    assert.equal(await page.locator('#projection-rows input').count(), 0);
+    await page.route('**/api/profile', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ profile_details: { name: 'Other Fixture', admission_no: 'OTHER-FIXTURE' } }) }));
+    await page.locator('#username').fill('other-fixture');
+    await page.locator('#password').fill('fixture-password-only');
+    await page.locator('#login-submit').click();
+    await page.locator('#subject-rows tr').first().waitFor();
+    assert.equal(await future.inputValue(), '0');
+    await page.locator('#project-classes summary').click();
+    await future.fill('123');
+    await page.reload();
+    await page.locator('#onboarding-skip').click();
+    await signIn(page);
+    assert.equal(await future.inputValue(), '0');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('projected class cards keep labels, fields and outcomes inside a narrow mobile viewport', async () => {
+  const { context, page, errors } = await openFixture({ viewport: { width: 320, height: 740 } });
+  try {
+    await signIn(page);
+    await page.locator('#project-classes summary').focus();
+    await page.keyboard.press('Enter');
+    const row = page.locator('[data-projection="CST501"]');
+    await row.locator('[data-field="future"]').fill('8');
+    await row.locator('[data-field="attend"]').fill('8');
+    assert.match(await row.locator('.projection-result').innerText(), /38 \/ 44 hours/);
+    for (const locator of [row, row.locator('.projection-result'), ...await row.locator('input').all(), ...await row.locator('.projection-field>span').all()]) {
+      const box = await locator.boundingBox();
+      assert.ok(box && box.x >= 18 && box.x + box.width <= 302, JSON.stringify(box));
+    }
+    for (const input of await row.locator('input').all()) assert.ok((await input.boundingBox()).height >= 44);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await capture(page, 'mobile-projected-classes-synthetic');
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await capture(page, 'desktop-projected-classes-synthetic');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test('wrong credentials show a recoverable login error', async () => {
   const { context, page, errors } = await openFixture({ failLogin: true });
   try {
@@ -291,6 +444,31 @@ test('mobile layout fits the viewport and keyboard navigation remains available'
   } finally { await context.close(); }
 });
 
+test('semester changes replace subjects and counts, not only the selected label', async () => {
+  const { context, page, errors, consoleErrors } = await openFixture();
+  try {
+    await page.route('**/api/attendance?semester=4', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+      SUB401: { present_hours: '4', total_hours: '10', attendance_percentage: '40%', subject_name: 'SEMESTER FOUR ONLY' },
+    }) }));
+    await signIn(page);
+    assert.match(await page.locator('[data-subject="CST501"]').innerText(), /30 \/ 36/);
+    const response = page.waitForResponse('**/api/attendance?semester=4');
+    await page.locator('#semester').selectOption('4');
+    await response;
+    await page.locator('[data-subject="SUB401"]').waitFor();
+    assert.match(await page.locator('#subject-rows').innerText(), /SEMESTER FOUR ONLY/);
+    assert.match(await page.locator('#subject-rows').innerText(), /4 \/ 10/);
+    assert.equal(await page.locator('[data-subject="CST501"]').count(), 0);
+    assert.equal(await page.locator('#overall-percentage').innerText(), '40%');
+    assert.match(await page.locator('#snapshot-line').innerText(), /Semester 4/);
+    await page.locator('#semester').selectOption('5');
+    await page.locator('[data-subject="CST501"]').waitFor();
+    assert.equal(await page.locator('[data-subject="SUB401"]').count(), 0);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(consoleErrors, []);
+  } finally { await context.close(); }
+});
+
 test('a failed semester switch never inherits the previous semester timetable', async () => {
   const { context, page, errors } = await openFixture();
   try {
@@ -302,6 +480,9 @@ test('a failed semester switch never inherits the previous semester timetable', 
     await page.route('**/api/attendance?semester=4', route => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ message: 'Fixture semester unavailable' }) }));
     await page.locator('#semester').selectOption('4');
     await page.locator('#workspace-error').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#subject-rows tr').count(), 0);
+    assert.equal(await page.locator('#overall-percentage').innerText(), '—');
+    assert.equal(await page.locator('#projection-rows input').count(), 0);
     assert.equal(await page.locator('select[data-day="monday"][data-period="0"]').inputValue(), '?');
     await page.locator('.app-nav [data-view="planner"]').click();
     assert.equal(await page.locator('#planner-days').isVisible(), false);

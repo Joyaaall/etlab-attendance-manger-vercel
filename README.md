@@ -14,9 +14,18 @@ Attendance Manager helps students understand their recorded attendance subject b
 - Discovers available semesters from the student's Etlab account
 - Calculates how many additional hours can be missed—or must be attended—for a selected target
 - Imports an Etlab timetable or lets the student build one manually
-- Evaluates full-day and after-lunch leave options across the next 14 days
+- Evaluates full-day, skip-morning, and skip-afternoon leave options across the next 14 days
+- Offers a standalone **Project classes** what-if for future attendance hours
 - Supports cumulative planning across multiple selected dates
 - Includes a responsive, keyboard-accessible interface with reduced-motion support
+
+## Project classes
+
+Open **Project classes** below the Attendance register to try future hours per subject. Enter **Future hours** (all additional hours held) and **Will attend** (the hours you expect to attend). Both start at zero and must be nonnegative safe whole integers; Will attend cannot exceed Future hours. A double period counts as 2 hours, not one day.
+
+Each forecast shows projected attended/held hours, percentage, and either the additional missed-hour budget or the hours needed to recover to the selected target. It uses the same exact rational threshold calculations as recorded attendance, including decimal targets and the impossibility of recovering past absences to 100%. Unknown recorded attendance remains unknown; invalid or overflowing counts never produce a forecast.
+
+This is a separate what-if, not an update to Etlab, recorded attendance, or the dated leave planner. The planner still uses only recorded attendance and its selected missed periods. **Reset projections** clears every input to zero. Drafts exist only in page memory, never browser storage, and clear on attendance refresh, semester changes (even failed loads), page reload, and sign-out/account changes.
 
 ## Privacy and security
 

@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -8,6 +9,7 @@ from flask import Blueprint, jsonify, request
 from app.docs.swagger import swagger_attendance_spec
 from app.utils.portal import authenticated_cookie_jar, upstream_url
 from app.utils.token_required import require_token_auth
+from app.routes.subject_names import expired, selected_value
 from config import Config
 
 bp = Blueprint("attendance", __name__, url_prefix="/api")
@@ -34,19 +36,52 @@ def attendance():
             400,
         )
 
-    headers = {
-        "User-Agent": Config.USER_AGENT,
+    options = {
+        "headers": {"User-Agent": Config.USER_AGENT},
+        "cookies": authenticated_cookie_jar(),
+        "timeout": min(Config.REQUEST_TIMEOUT, 8),
     }
-    response = requests.get(
-        upstream_url(f"/ktuacademics/student/viewattendancesubjectdutyleave/{semester}"),
-        headers=headers,
-        cookies=authenticated_cookie_jar(),
-        timeout=Config.REQUEST_TIMEOUT,
-    )
+    # Register identifiers are portal/account-defined, not semester numbers.
+    # Select the semester using the known monthly form, then follow its link.
+    url = upstream_url("/ktuacademics/student/attendance")
+    response = requests.get(url, **options)
     response.raise_for_status()
     soup = BeautifulSoup(response.text, "html.parser")
-    if "/user/login" in response.url or soup.select_one('input[name="LoginForm[username]"]') or (soup.title and "login" in soup.title.get_text().lower()):
+    if expired(response, soup):
         return jsonify({"message": "Token expired. Please login again."}), 401
+    if selected_value(soup, "semester") != semester:
+        month, year = selected_value(soup, "month"), selected_value(soup, "year")
+        if not month or not 1 <= month <= 12 or not year:
+            return jsonify({"message": "Unable to verify the requested Etlab semester. Attendance was not loaded."}), 502
+        payload = {field["name"]: field.get("value", "") for field in soup.select('input[type="hidden"][name]')}
+        payload.update({"semester": semester, "month": month, "year": year})
+        response = requests.post(url, data=payload, **options)
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text, "html.parser")
+        if expired(response, soup):
+            return jsonify({"message": "Token expired. Please login again."}), 401
+    if selected_value(soup, "semester") != semester:
+        return jsonify({"message": "Etlab did not confirm the requested semester. Attendance was not loaded."}), 502
+
+    register_urls = set()
+    origin = urlsplit(url)
+    for link in soup.select('a[href]'):
+        target = urljoin(url, link["href"])
+        parsed = urlsplit(target)
+        if (parsed.scheme, parsed.netloc) == (origin.scheme, origin.netloc) and re.fullmatch(
+            r"/ktuacademics/student/viewattendancesubjectdutyleave/[^/]+", parsed.path
+        ) and not parsed.fragment:
+            register_urls.add(target)
+    if len(register_urls) != 1:
+        return jsonify({"message": "Unable to identify a duty-leave attendance report for this semester. Check attendance in Etlab directly."}), 502
+    response = requests.get(register_urls.pop(), **options)
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, "html.parser")
+    if expired(response, soup):
+        return jsonify({"message": "Token expired. Please login again."}), 401
+    shown_semester = selected_value(soup, "semester")
+    if shown_semester != semester:
+        return jsonify({"message": "Unable to verify the semester of Etlab's attendance report. Attendance was not loaded. Check Etlab directly."}), 502
 
     response_body = {}
     table = soup.find("table", class_="items")

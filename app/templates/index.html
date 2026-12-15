@@ -128,6 +128,17 @@
             <div class="summary-caption"><span class="status-dot"></span><span id="snapshot-status">Etlab opened in read-only mode</span></div>
           </aside>
         </div>
+        <details id="project-classes" class="project-classes">
+          <summary>Project classes <span class="muted">A separate what-if, in hours</span></summary>
+          <div class="projection-body">
+            <div class="section-heading"><div><p class="margin-note">Look a few classes ahead.</p><h2>What if you attend the next few classes?</h2><p class="muted section-copy">Your recorded attendance stays untouched. Uses the minimum attendance target above.</p></div><button id="reset-projections" type="button" class="button secondary">Reset projections</button></div>
+            <p id="projection-help" class="projection-help">One class = one attendance hour. For a double period, enter 2. “Will attend” cannot exceed future hours.</p>
+            <div class="projection-head" aria-hidden="true"><span>Subject</span><span>Recorded</span><span>Future hours</span><span>Will attend</span><span>Projected outcome</span></div>
+            <div id="projection-rows"></div>
+            <p id="projection-summary" class="projection-summary" role="status" aria-live="polite"></p>
+            <p class="muted section-copy">Forecast only, not permission to miss classes. These hours are not added to your dated leave plan. Projections are kept only for this visit and clear when you refresh attendance, change semester, or sign out.</p>
+          </div>
+        </details>
       </section>
 
       <section id="timetable-view" class="view-panel" aria-label="Custom weekly timetable" hidden>

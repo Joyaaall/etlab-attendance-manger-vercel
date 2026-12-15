@@ -6,9 +6,9 @@ The frontend is a server-rendered application shell enhanced by vanilla JavaScri
 
 The authenticated workspace has three task views:
 
-1. **Attendance** shows each subject's recorded hours, percentage, and available margin against the selected target.
+1. **Attendance** shows each subject's recorded hours, percentage, and available margin against the selected target. Its expandable **Project classes** section is a separate, memory-only what-if.
 2. **Timetable** imports the Etlab week or lets the student maintain a local version.
-3. **Leave plan** compares full-day and after-lunch options for the next 14 days against the saved timetable and latest attendance snapshot.
+3. **Leave plan** compares full-day, skip-morning, and skip-afternoon options for the next 14 days against the saved timetable and latest attendance snapshot.
 
 Login and onboarding use the same Margin Club paper, cobalt, butter, tangerine, and ink system as the workspace. Mobile attendance rows become subject cards so the core results remain visible without horizontal scrolling.
 
@@ -30,7 +30,15 @@ Refresh failures do not reuse old subject budgets. Missing attendance or timetab
 
 The initial target is 75%, but it is only a calculator setting. Every timetable slot counts as one attendance hour. Repeated periods consume repeated hours, free periods are ignored, and unknown slots block the affected option.
 
-The planner compares full-day and after-lunch leave over 14 days. Multiple selected dates share each subject's available margin. It adds missed periods to conducted hours and does not assume that the student attends classes between selected dates.
+The planner compares full-day, morning (before lunch), and afternoon (after lunch) leave over 14 days. Multiple selected dates share each subject's available margin. It adds missed periods to conducted hours and does not assume that the student attends classes between selected dates.
+
+### Standalone projections
+
+`projectAttendance` validates nonnegative safe integer future/attended hours, checks attended ≤ future, and calls the existing exact-rational `calculateAttendance` on `present + attended` and `total + future`. Invalid recorded counts, missing hours, and unsafe summed counts cannot become optimistic outcomes. Targets and 100% recovery rules are shared with the main calculator.
+
+Projection drafts live only in their input nodes, keyed by subject code, outside `state.subjects` and dated leave selections. Rendering updates subject labels and outcomes in place, preserving active values and focus during optional name enrichment. Reset rebuilds zero-valued fields. Attendance loads remove old fields before requesting data, so failed refreshes and semester loads cannot retain a draft. Session reset removes them on logout/expiry/account changes. There is no projection storage or server write.
+
+Native `details`/`summary` provides keyboard-accessible expansion. Fields have subject-specific labels, linked help/errors, and live `aria-invalid`; outcomes and the summary announce changes politely. On narrow screens, rows stack into labeled cards with 44px inputs instead of horizontal scrolling.
 
 The planner cannot know holidays, special schedules, institutional rounding, mandatory labs, exemptions, or permission rules. Its result is an estimate, not approval to miss class.
 

@@ -14,6 +14,11 @@ def response(text, url="https://asiet.etlab.app/student/profile", status=200):
     return result
 
 
+def attendance_page():
+    return '''<select name="semester"><option value="5" selected>V</option></select>
+    <a href="/ktuacademics/student/viewattendancesubjectdutyleave/synthetic-account-register">Report</a>'''
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.app = create_app()
@@ -84,7 +89,7 @@ class ApiTests(unittest.TestCase):
         <th>Reg</th><th>Roll</th><th>Name</th><th>CST501</th><th>Total</th><th>Percentage</th>
         </tr><tr><td>REG</td><td>1</td><td>Example</td><td>8/10 (80%)</td>
         <td>8/10</td><td>80%</td></tr></table>'''
-        with patch("requests.get", return_value=response(html)):
+        with patch("requests.get", side_effect=[response(attendance_page()), response(attendance_page() + html)]):
             result = self.client.get("/api/attendance?semester=5", headers=self.auth)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json["total_hours"], "10")
@@ -96,12 +101,12 @@ class ApiTests(unittest.TestCase):
         <th>Duty Leave</th><th>Percentage</th><th>Duty Leave Percentage</th>
         </tr><tr><td>REG</td><td>1</td><td>Example</td><td>9/10 (90%)</td>
         <td>8/10</td><td>1</td><td>80%</td><td>90%</td></tr></table>'''
-        with patch("requests.get", return_value=response(html)) as get:
+        with patch("requests.get", side_effect=[response(attendance_page()), response(attendance_page() + html)]) as get:
             result = self.client.get("/api/attendance?semester=5", headers=self.auth)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(
             get.call_args.args[0],
-            "https://asiet.etlab.app/ktuacademics/student/viewattendancesubjectdutyleave/5",
+            "https://asiet.etlab.app/ktuacademics/student/viewattendancesubjectdutyleave/synthetic-account-register",
         )
         self.assertEqual(result.json["CST501"]["present_hours"], "9")
         self.assertEqual(result.json["total_present_hours"], "9")
@@ -117,7 +122,7 @@ class ApiTests(unittest.TestCase):
         <th>Total</th><th>Percentage</th></tr><tr>
         <td>REG</td><td>1</td><td>Example</td><td>8/10 (80%)</td>
         <td>0/0 (0%)</td><td>8/10</td><td>80%</td></tr></table>'''
-        with patch("requests.get", return_value=response(html)):
+        with patch("requests.get", side_effect=[response(attendance_page()), response(attendance_page() + html)]):
             result = self.client.get("/api/attendance?semester=5", headers=self.auth)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json['LAB501']['subject_name'], 'SYNTHETIC LAB')
@@ -173,7 +178,8 @@ class ApiTests(unittest.TestCase):
             with self.subTest(path=path), patch(f"requests.{method}", return_value=response(html)) as upstream:
                 result = self.client.get(path, headers=self.auth)
                 self.assertEqual(result.status_code, 401)
-                self.assertEqual(upstream.call_args.kwargs["timeout"], Config.REQUEST_TIMEOUT)
+                expected_timeout = min(Config.REQUEST_TIMEOUT, 8) if path.startswith('/api/attendance?') else Config.REQUEST_TIMEOUT
+                self.assertEqual(upstream.call_args.kwargs["timeout"], expected_timeout)
 
     def test_logout_checks_login_form_and_has_timeout(self):
         html = '<form><input name="LoginForm[username]"></form>'

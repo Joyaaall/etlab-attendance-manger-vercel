@@ -1,5 +1,5 @@
 import { apiFetch, ApiError } from './api-client.mjs';
-import { calculateAttendance, evaluateLeave, buildDates, importTimetable, plannerStartDate } from './attendance-math.mjs';
+import { calculateAttendance, projectAttendance, evaluateLeave, buildDates, importTimetable, plannerStartDate } from './attendance-math.mjs';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const $ = id => document.getElementById(id);
@@ -101,6 +101,8 @@ function resetSession(message = '') {
   state.token = null;
   state.profile = null;
   state.subjects = Object.create(null);
+  clearProjections();
+  $('project-classes').open = false;
   state.names = Object.create(null);
   state.imported = null;
   state.selections.clear();
@@ -204,6 +206,91 @@ function restoreTimetable() {
 function validTarget(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 100 && Math.abs(value * 100 - Math.round(value * 100)) < 1e-7;
 }
+// Input nodes are the memory-only draft. Update labels/results in place so
+// optional subject-name enrichment cannot replace a focused field or its value.
+function renderProjections() {
+  const container = $('projection-rows');
+  const existing = new Map([...container.children].map(row => [row.dataset.projection, row]));
+  let above = 0;
+  let unknown = 0;
+  for (const [code, subject] of Object.entries(state.subjects)) {
+    let row = existing.get(code);
+    if (!row) {
+      row = node('section', 'projection-row');
+      row.dataset.projection = code;
+      const identity = node('div');
+      identity.append(node('strong', 'subject-code', code), node('span', 'subject-name'));
+      const recorded = node('div', 'projection-recorded');
+      recorded.append(node('span', 'projection-label', 'Recorded'), node('strong'), node('small'));
+      row.append(identity, recorded);
+      for (const [field, label] of [['future', 'Future hours'], ['attend', 'Will attend']]) {
+        const wrapper = node('label', 'projection-field');
+        wrapper.append(node('span', '', label));
+        const input = node('input');
+        Object.assign(input, { type: 'number', min: '0', max: String(Number.MAX_SAFE_INTEGER), step: '1', value: '0', inputMode: 'numeric' });
+        input.dataset.field = field;
+        input.setAttribute('aria-describedby', `projection-help projection-error-${container.children.length}`);
+        wrapper.append(input);
+        row.append(wrapper);
+      }
+      const result = node('div', 'projection-result');
+      result.setAttribute('aria-live', 'polite');
+      const error = node('p', 'projection-error');
+      error.id = `projection-error-${container.children.length}`;
+      row.append(result, error);
+      container.append(row);
+    }
+    existing.delete(code);
+    const name = state.names[code] || '';
+    row.querySelector('.subject-name').textContent = name || 'Etlab did not include a subject name';
+    const recorded = calculateAttendance(subject.present, subject.total, state.target);
+    row.querySelector('.projection-recorded strong').textContent = percent(recorded.percentage);
+    row.querySelector('.projection-recorded small').textContent = recorded.valid ? `${subject.present} / ${subject.total} hours` : 'Unknown';
+    const futureInput = row.querySelector('[data-field="future"]');
+    const attendInput = row.querySelector('[data-field="attend"]');
+    for (const [input, label] of [[futureInput, 'future hours'], [attendInput, 'hours you will attend']]) input.setAttribute('aria-label', `${code}${name ? ` ${name}` : ''} ${label}`);
+    const future = futureInput.value === '' ? NaN : Number(futureInput.value);
+    const attend = attendInput.value === '' ? NaN : Number(attendInput.value);
+    const futureValid = Number.isSafeInteger(future) && future >= 0;
+    const attendValid = Number.isSafeInteger(attend) && attend >= 0 && (!futureValid || attend <= future);
+    futureInput.setAttribute('aria-invalid', String(!futureValid));
+    attendInput.setAttribute('aria-invalid', String(!attendValid));
+    attendInput.max = futureValid ? String(future) : String(Number.MAX_SAFE_INTEGER);
+    const projection = projectAttendance(subject, future, attend, state.target);
+    const error = row.querySelector('.projection-error');
+    const output = row.querySelector('.projection-result');
+    error.textContent = !futureValid ? 'Enter whole, nonnegative future hours within the safe integer range.' : !attendValid ? 'Will attend must be whole hours between 0 and future hours.' : '';
+    error.hidden = !error.textContent;
+    output.replaceChildren(node('span', 'projection-label', 'Projected outcome'));
+    output.classList.toggle('below', projection.status === 'below');
+    if (!projection.valid) {
+      unknown += 1;
+      output.append(node('span', '', error.textContent ? 'Check your hours.' : projection.reason));
+      continue;
+    }
+    if (projection.status !== 'below') above += 1;
+    output.append(node('strong', 'percentage-value', percent(projection.percentage)), node('small', '', `${projection.present} / ${projection.total} hours`));
+    const bar = node('div', `percentage-bar ${projection.status}`);
+    bar.style.setProperty('--progress', `${projection.percentage}%`);
+    bar.style.setProperty('--target', `${state.target}%`);
+    bar.setAttribute('aria-hidden', 'true');
+    bar.append(node('span', 'bar-fill'), node('span', 'target-tick'));
+    const budget = projection.status === 'below'
+      ? projection.attendHours === null ? 'Cannot reach 100% by attending more' : `Attend ${projection.attendHours} more ${projection.attendHours === 1 ? 'hour' : 'hours'} to reach target`
+      : `${projection.skipHours} more ${projection.skipHours === 1 ? 'hour' : 'hours'} you could miss`;
+    output.append(bar, node('span', 'projection-budget', budget));
+  }
+  for (const row of existing.values()) row.remove();
+  const total = Object.keys(state.subjects).length;
+  $('projection-summary').textContent = !total ? 'Load recorded attendance to project classes.' : `${above} of ${total} subjects projected at or above ${state.target}%.${unknown ? ` ${unknown} need valid hours or recorded attendance.` : ''}`;
+}
+function clearProjections() {
+  $('projection-rows').replaceChildren();
+  renderProjections();
+}
+$('projection-rows').addEventListener('input', renderProjections);
+$('reset-projections').addEventListener('click', () => { clearProjections(); announce('Projections reset to zero hours.'); });
+
 function renderAttendance() {
   const entries = Object.entries(state.subjects);
   const search = $('subject-search').value.trim().toLowerCase();
@@ -264,6 +351,7 @@ function renderAttendance() {
   $('subjects-below').textContent = entries.length ? below : '—';
   $('recorded-hours').textContent = total || '—';
   $('overall-percentage').textContent = total ? percent(present / total * 100) : '—';
+  renderProjections();
 }
 async function loadSemester({ keepTimetable = false } = {}) {
   if (!state.semester || !state.token) return;
